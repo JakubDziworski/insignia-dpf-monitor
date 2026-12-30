@@ -3,20 +3,17 @@
 #include <SoftwareSerial.h>
 #include "ELMduino.h"
 #include <SPI.h>
-#include <Adafruit_GFX.h>    // Core graphics library
-#include <Adafruit_ST7735.h> // Hardware-specific library for ST7735
 
 LiquidCrystal_I2C lcd(0x27,20,4);  // set the LCD address to 0x27 for a 16 chars and 2 line display
 ELM327 vgate;
-SoftwareSerial vgateSerial(12, 7);
+SoftwareSerial vgateSerial(12, 6);
 
 void setup()
 {
   Serial.begin(115200);
   Serial.println("START");
   vgateSerial.begin(38400);
-  Serial.println("vgate beginned");
-  setupTFT();
+  Serial.println("vgate beginned 6");
   lcd.init();
   lcd.backlight();
   delay(200);
@@ -30,7 +27,6 @@ void loop()
     return;
   }
   String voltage = getVoltage();
-  printFrontLcd();
   int32_t regenStatus = getRegenerationStatus();
   if(regenStatus > 0) {
     printRegenerating(regenStatus);
@@ -43,25 +39,20 @@ void loop()
 void connect() {
   lcd.clear();
   lcd.setCursor(0,0);
-  lcd.print("CONNECTING...");
-  printTFTMessage("CONNECTING");
+  lcd.print("CONNECTING");
   lcd.setCursor(0,1);
   if (!vgate.begin(vgateSerial))
   {
     Serial.println("Couldn't connect to OBD scanner");
     lcd.print("VGATE UNCONNECTED");
-    printTFTMessage("SERIAL FAILED");
     return;
   }
   if(vgate.sendCommand("AT SH 7E0") != ELM_SUCCESS) {
     Serial.println("Unable to set header to 7E0");
     lcd.print("UNABLE TO SET AT SH 7E0");
-    printTFTMessage("FAILED 7E0");
     return;
   }
   lcd.print("CONNECTED");
-  printTFTMessage("CONNECTED");
-  Serial.println("Connected to OBD scanner");
 }
 
 void printRegenerating(int32_t regenStatus) {
@@ -86,6 +77,35 @@ void printDpfStatus(String voltage) {
   uint32_t rpm = vgate.rpm();
   lcd.clear();
   lcd.setCursor(0,0);
+
+  static unsigned long lastSwitch = millis();
+  static bool showOil = false;
+  unsigned long now = millis();
+
+  if(now - lastSwitch >= 5000UL) {
+    lastSwitch = now;
+    showOil = !showOil;
+  }
+
+  if(showOil) {
+    lcd.print("OIL: ");
+    if(oilPressure >= 0) {
+      lcd.print(oilPressure);
+      lcd.print("KPA");
+    } else {
+      lcd.print("N/A");
+    }
+
+    lcd.setCursor(0,1);
+    lcd.print("OIL/RPM: ");
+    if(oilPressure >= 0 && rpm > 0 && vgate.status == ELM_SUCCESS) {
+      lcd.print(oilPressure * 10.0f / rpm, 1);
+    } else {
+      lcd.print("N/A");
+    }
+    return;
+  }
+
   String message = "LAST: ";
   message = message + kmsSinceDpf + "KM " + voltage + "V";
   lcd.print(message);
@@ -93,17 +113,6 @@ void printDpfStatus(String voltage) {
   message = "FILL: ";
   message = message + dirtLevel + "% " + rpm + "RPM";
   lcd.print(message);
-}
-
-int32_t lastPressure = -5;
-void printFrontLcd() {
-  int32_t oilPressure = getOilPressure();
-  if(lastPressure == oilPressure) {
-    return;
-  }
-  lastPressure = oilPressure;
-  uint32_t rpm = vgate.rpm();
-  printOilPressure(oilPressure, rpm, false);
 }
 
 int32_t getRegenerationStatus() {
@@ -148,91 +157,11 @@ int32_t queryCommand(const char* command) {
 }
 
 int32_t handleResponse(const char* command, uint8_t result) {
-  Serial.print("Response for ");
-  Serial.print(command);
-  Serial.print(": ");
   if (vgate.status == ELM_SUCCESS)
   {
     int32_t response = vgate.findResponse();
     Serial.print("SUCCESS:"); Serial.println(response);
     return response;
   }
-  else if (vgate.status == ELM_NO_RESPONSE)
-    Serial.println("ERROR: ELM_NO_RESPONSE");
-  else if (vgate.status == ELM_BUFFER_OVERFLOW)
-    Serial.println("ERROR: ELM_BUFFER_OVERFLOW");
-  else if (vgate.status == ELM_GARBAGE)
-    Serial.println("ERROR: ELM_GARBAGE");
-  else if (vgate.status == ELM_UNABLE_TO_CONNECT)
-    Serial.println("ERROR: ELM_UNABLE_TO_CONNECT");
-  else if (vgate.status == ELM_NO_DATA)
-    Serial.println("ERROR: ELM_NO_DATA");
-  else if (vgate.status == ELM_STOPPED)
-    Serial.println("ERROR: ELM_STOPPED");
-  else if (vgate.status == ELM_TIMEOUT)
-    Serial.println("ERROR: ELM_TIMEOUT");
-  else if (vgate.status == ELM_GENERAL_ERROR)
-    Serial.println("ERROR: ELM_GENERAL_ERROR");
-  else {
-    Serial.print("ERROR: UNKNOWN ELM STATUS:");
-    Serial.println(vgate.status);
-  }
   return -1;
-}
-
-
-//##### TFT SECTION #########
-
-#define TFT_CS        10
-#define TFT_RST        -1 // Or set to -1 and connect to Arduino RESET pin
-#define TFT_DC         9
-
-Adafruit_ST7735 tft = Adafruit_ST7735(TFT_CS, TFT_DC, TFT_RST);
-
-
-void setupTFT() {
-  tft.initR(INITR_BLACKTAB);
-  tft.setRotation(1);
-  tft.setTextWrap(false);
-  clearTft();
-}
-
-void clearTft() {
-  tft.fillScreen(tft.color565(15,15,15));
-}
-
-
-void printTFTMessage(const char* command) {
-    int16_t  tx, ty;
-    uint16_t tw, th;
-    clearTft();
-    tft.setTextSize(2);
-    tft.getTextBounds(command, tft.width()/2, tft.height()/2, &tx, &ty, &tw, &th);
-    tft.setTextColor(ST77XX_WHITE);
-    tft.setCursor(tft.width()/2-tw/2, tft.height()/2-th/2);
-    tft.print(command);
-}
-
-void drawProgressBar(float value, float maxValue, int x, int y, int w, int h, const char* unit, uint16_t color,unsigned const int decimal_places) {
-    int progress = min(w,(value/maxValue)*w);
-    tft.fillRect(x,y,progress,h,color);
-    tft.fillRect(x+progress,y,w-progress,h,tft.color565(180,180,180));
-    tft.setTextSize(3);
-    tft.setTextColor(ST77XX_WHITE);
-    int16_t  tx, ty;
-    uint16_t tw, th;
-    tft.getTextBounds(String(value,decimal_places), x+w/2, y+h/2, &tx, &ty, &tw, &th);
-    tft.setCursor(x+w/2-tw/2, y+h/2-th/2);
-    tft.print(value,decimal_places);
-    tft.setTextSize(1);
-    tft.getTextBounds(unit, x+w/2, y+h/2, &tx, &ty, &tw, &th);
-    tft.setCursor(x+w-tw-2,y+2);
-    tft.print(unit);
-    tft.drawRoundRect(x-1, y-1, w+2, h+2, 3, tft.color565(234, 234, 234));
-}
-
-
-void printOilPressure(int pressure, int rpm, bool is_critical) {
-  drawProgressBar(pressure, 500, 5,5,tft.width() - 10, tft.height()/2-10, "KPA", tft.color565(0, 168, 87),0);
-  drawProgressBar((float)pressure/(float)rpm, 0.5f, 5, tft.height()/2+5, tft.width() - 10, tft.height()/2-10, "KPA/RPM", tft.color565(0, 140, 168),2);
 }
